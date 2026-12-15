@@ -1,0 +1,7 @@
+forest_render
+debug_probe
+debug_probe2
+frames/
+preview/
+*.ppm
+*.png
