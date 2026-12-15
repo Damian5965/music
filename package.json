@@ -1,0 +1,22 @@
+{
+  "name": "terrabanana-studio",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Нарисуйте макет ландшафта и превратите его в 3D-террейн с эрозией, PBR-материалами и экспортом.",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "serve": "node serve.mjs"
+  },
+  "dependencies": {
+    "@fal-ai/client": "^1.11.0",
+    "fflate": "^0.8.4",
+    "lucide": "^1.92.0",
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "vite": "^8.4.3"
+  }
+}
