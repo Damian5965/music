@@ -1,0 +1,24 @@
+{
+  "name": "zhopokus",
+  "version": "1.0.0",
+  "private": true,
+  "description": "ЖОПОКУС — 3D-игра про собаку, которая бегает по городу и кусает людей за жопы",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview --host 0.0.0.0",
+    "assets:check": "node tools/check-assets.mjs"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Damian5965/music.git"
+  },
+  "license": "ISC",
+  "dependencies": {
+    "three": "^0.170.0"
+  },
+  "devDependencies": {
+    "vite": "^6.4.6"
+  }
+}

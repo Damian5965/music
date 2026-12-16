@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>ЖОПОКУС — собака кусает за жопы</title>
+    <link rel="stylesheet" href="./src/style.css" />
+  </head>
+  <body>
+    <canvas id="game"></canvas>
+
+    <!-- ======== HUD ======== -->
+    <div id="hud" class="hidden">
+      <div class="hud-top">
+        <div class="panel score-panel">
+          <div class="score-label">ОЧКИ</div>
+          <div class="score-value" id="score">0</div>
+          <div class="combo" id="combo">x1</div>
+        </div>
+        <div class="panel timer-panel">
+          <div class="timer-label">ВРЕМЯ</div>
+          <div class="timer-value" id="timer">02:00</div>
+          <div class="timer-bar"><i id="timer-fill"></i></div>
+        </div>
+        <div class="panel status-panel">
+          <div class="hp-row">
+            <span class="hp-label">СОБАКА</span>
+            <div class="hp-bar"><i id="hp-fill"></i></div>
+          </div>
+          <div class="anim-row">
+            <span class="chip" id="anim-chip">idle</span>
+            <span class="chip alt" id="speed-chip">0 км/ч</span>
+          </div>
+          <div class="anims-used" id="anims-used">Анимации: 0 / 0</div>
+        </div>
+      </div>
+
+      <div class="minimap-wrap panel">
+        <canvas id="minimap" width="168" height="168"></canvas>
+        <div class="minimap-label">КАРТА</div>
+      </div>
+
+      <div class="crosshair" id="crosshair"></div>
+      <div id="popups"></div>
+      <div id="toast"></div>
+
+      <div class="hud-bottom">
+        <div class="keys">
+          <span><b>WASD</b> бег</span>
+          <span><b>Shift</b> галоп</span>
+          <span><b>Ctrl</b> крадучись</span>
+          <span><b>Alt</b> боком/назад/крутиться</span>
+          <span><b>Space</b> прыжок</span>
+          <span><b>ЛКМ / J</b> кусь</span>
+          <span><b>G</b> рычать / угроза</span>
+          <span><b>H</b> выть</span>
+          <span><b>E</b> есть</span>
+          <span><b>C</b> лечь / спать</span>
+          <span><b>V</b> чесаться</span>
+          <span><b>P / Esc</b> пауза</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- ======== Стартовый экран ======== -->
+    <div id="start-screen" class="overlay">
+      <div class="card start-card">
+        <div class="logo">
+          <span class="logo-paw">🐶</span>
+          <h1>ЖОПОКУС</h1>
+          <span class="logo-paw">🐶</span>
+        </div>
+        <p class="tagline">Городские жопы в опасности. Ты — очень плохая собака.</p>
+
+        <div class="loader" id="loader">
+          <div class="loader-bar"><i id="loader-fill"></i></div>
+          <div class="loader-text" id="loader-text">Загружаю собаку…</div>
+        </div>
+
+        <button id="btn-play" class="btn primary" disabled>ИГРАТЬ</button>
+        <div class="model-info" id="model-info">Модель: —</div>
+        <div class="best-line" id="best-line"></div>
+        <p class="hint">
+          За 2 минуты укуси как можно больше горожан за жопу. Комбо растёт, если кусать без пауз.
+          Следи за здоровьем: крепкие ребята и полиция могут дать сдачи! В сквере есть фонтан — можно
+          поплавать, а на лавочке — поспать.
+        </p>
+      </div>
+    </div>
+
+    <!-- ======== Пауза / галерея анимаций ======== -->
+    <div id="pause-screen" class="overlay hidden">
+      <div class="card pause-card">
+        <h2>ПАУЗА</h2>
+        <div class="pause-cols">
+          <div class="gallery">
+            <h3>Анимации модели <span id="gallery-count">0/0</span></h3>
+            <div id="anim-list" class="anim-list"></div>
+          </div>
+          <div class="help">
+            <h3>Управление</h3>
+            <ul>
+              <li><b>WASD</b> — бег (относительно камеры)</li>
+              <li><b>Shift</b> — галоп (быстро, но сносит)</li>
+              <li><b>Ctrl</b> — крадучись</li>
+              <li><b>Alt</b> (держать) — не поворачиваться за движением: боком/назад; <b>Alt + A/D</b> на месте — крутиться на месте</li>
+              <li><b>Мышь</b> — камера (клик — захват мыши), <b>колесо</b> — зум</li>
+              <li><b>Space</b> — прыжок</li>
+              <li><b>ЛКМ / J</b> — кусь (серия из 3 укусов)</li>
+              <li><b>G</b> — рычать, держать — угрожать</li>
+              <li><b>H</b> — выть (пугает всех вокруг)</li>
+              <li><b>E</b> — съесть сосиску (если рядом), иначе чесаться</li>
+              <li><b>C</b> — лечь спать / встать</li>
+              <li><b>V</b> — чесаться</li>
+              <li><b>R</b> — застрял? вернуться на дорогу</li>
+            </ul>
+            <button id="btn-resume" class="btn primary">ПРОДОЛЖИТЬ</button>
+            <button id="btn-restart" class="btn">ЗАНОВО</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ======== Конец игры ======== -->
+    <div id="over-screen" class="overlay hidden">
+      <div class="card over-card">
+        <h2 id="over-title">ВРЕМЯ ВЫШЛО!</h2>
+        <div class="over-stats">
+          <div><span id="over-score">0</span><small>очков</small></div>
+          <div><span id="over-bites">0</span><small>укусов</small></div>
+          <div><span id="over-combo">x1</span><small>макс. комбо</small></div>
+          <div><span id="over-anims">0</span><small>анимаций</small></div>
+        </div>
+        <div id="over-best" class="best-line"></div>
+        <button id="btn-again" class="btn primary">ЕЩЁ РАЗ</button>
+      </div>
+    </div>
+
+    <div id="fatal" class="hidden"></div>
+
+    <script type="module" src="./src/main.js"></script>
+  </body>
+</html>
