@@ -4,7 +4,12 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js';
 import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
+import { ColladaLoader } from 'three/examples/jsm/loaders/ColladaLoader.js';
+import { TGALoader } from 'three/examples/jsm/loaders/TGALoader.js';
+import { MTLLoader } from 'three/examples/jsm/loaders/MTLLoader.js';
+import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { CONFIG } from './config.js';
+import { pickModels, classifyTextures, baseName, dirName } from './archive.js';
 import { clamp, damp, angleDelta, TAU } from './utils.js';
 
 // Определение роли анимации по имени клипа.
@@ -27,7 +32,7 @@ const BASE_WORDS = {
   hurtright: ['damageright', 'hitright', 'hurtright'],
   death: ['death', 'die', 'dying', 'dead', 'ko', 'knockout', 'faint', 'defeat', 'downed'],
   sleep: ['sleep', 'sleeping', 'sleeps', 'snore', 'snoring', 'napping', 'nap', 'asleep'],
-  lay: ['lay', 'laying', 'laydown', 'idlelay', 'liedown', 'lying', 'rest', 'resting', 'sit', 'sitdown', 'sitting', 'down', 'downidle'],
+  lay: ['lay', 'laying', 'laydown', 'idlelay', 'lie', 'lies', 'liedown', 'lying', 'rest', 'resting', 'sit', 'sitdown', 'sitting', 'down', 'downidle'],
   jump: ['jump', 'jumping', 'jmp', 'leap', 'leaping', 'hop', 'hopping', 'air', 'airborne'],
   sneak: ['sneak', 'sneaking', 'sneaks', 'crouch', 'crouching', 'stalk', 'stalking', 'prowl', 'creep', 'creeping', 'stealth'],
   backward: ['backward', 'backwards', 'reverse', 'reversing', 'retreat', 'backup', 'back'],
@@ -250,6 +255,42 @@ function buildProceduralDog() {
   return { root, bones, template: null };
 }
 
+/**
+ * Плагин для GLTFLoader: Sketchfab-архивы часто экспортированы со старым расширением
+ * KHR_materials_pbrSpecularGlossiness (diffuse/glossiness вместо baseColor/metalRoughness).
+ * Трёхмерный GLTFLoader его не знает — конвертируем на лету: diffuse → map, glossiness → roughness.
+ */
+function specGlossPlugin(parser) {
+  const NAME = 'KHR_materials_pbrSpecularGlossiness';
+  return {
+    name: NAME,
+    getMaterialType(materialIndex) {
+      const def = parser.json.materials?.[materialIndex];
+      return def && def.extensions && def.extensions[NAME] ? THREE.MeshStandardMaterial : null;
+    },
+    extendMaterialParams(materialIndex, materialParams) {
+      const def = parser.json.materials?.[materialIndex];
+      const ext = def && def.extensions && def.extensions[NAME];
+      if (!ext) return Promise.resolve();
+      const pending = [];
+      materialParams.metalness = 0;
+      materialParams.roughness = 1 - (ext.glossinessFactor !== undefined ? ext.glossinessFactor : 0.2);
+      if (ext.diffuseFactor) {
+        const f = ext.diffuseFactor;
+        materialParams.color = materialParams.color || new THREE.Color(1, 1, 1);
+        materialParams.color.setRGB(f[0], f[1], f[2], THREE.SRGBColorSpace);
+        materialParams.opacity = f[3];
+      }
+      if (ext.diffuseTexture !== undefined) {
+        pending.push(parser.assignTexture(materialParams, 'map', ext.diffuseTexture, THREE.SRGBColorSpace));
+      }
+      // specularGlossinessTexture (RGB=specular, A=glossiness) не подходит как roughnessMap —
+      // оставляем шероховатость по glossinessFactor, чтобы не получить «металлический» вид
+      return Promise.all(pending);
+    },
+  };
+}
+
 export class DogModel {
   constructor() {
     this.root = new THREE.Group();
@@ -301,6 +342,7 @@ export class DogModel {
       const cand = candidates[ci];
       try {
         onProgress(0.1 + 0.15 * ci, `Загружаю: ${shortName(cand.url)}`);
+        this.textureStats = null;
         const data = await this._loadCandidate(cand, (p, txt) => onProgress(0.15 + p * 0.7, txt));
         this._install(data);
         onProgress(1, 'Готово');
@@ -369,6 +411,250 @@ export class DogModel {
     throw new Error('Неизвестный тип модели: ' + cand.type);
   }
 
+  /**
+   * Загружает модель из VFS (zip-архив или папка пользователя) — со ВСЕМИ текстурами.
+   * Все ссылки на картинки/.bin внутри glTF/FBX/DAE/OBJ перенаправляются через
+   * LoadingManager.setURLModifier на blob-URL файлов из архива.
+   */
+  async loadFromVfs(vfs, onProgress = () => {}) {
+    const models = pickModels(vfs, CONFIG.FORCE_RAW);
+    if (!models.length) throw new Error('В архиве не найден файл модели (.glb/.gltf/.fbx/.dae/.obj)');
+    const prevVfs = this.vfs;
+
+    const manager = new THREE.LoadingManager();
+    // .tga (частый формат текстур у FBX/DAE) — через TGALoader
+    manager.addHandler(/\.tga$/i, new TGALoader(manager));
+    let mapped = 0;
+    let misses = 0;
+    manager.setURLModifier((url) => {
+      if (!url) return url;
+      if (/^(blob:|data:|https?:)/i.test(url)) return url;
+      // ресурсы из архива: ищем и по «как есть», и без ./ (иногда glTF пишет ./textures/x.png)
+      const clean = String(url).replace(/^\.\//, '');
+      for (const cand of clean === url ? [url] : [url, clean]) {
+        if (vfs.has(cand)) {
+          const blobUrl = vfs.urlSync(cand);
+          if (blobUrl) {
+            mapped++;
+            return blobUrl;
+          }
+        }
+      }
+      misses++;
+      return url;
+    });
+    this.textureStats = { mapped: 0, misses: 0 };
+    manager.onError = (u) => {
+      if (!/^blob:/.test(String(u))) console.warn('[dog] не загрузился ресурс:', u);
+    };
+
+    const errs = [];
+    for (let i = 0; i < models.length; i++) {
+      const m = models[i];
+      try {
+        onProgress(0.05 + 0.25 * (i / models.length), `Разбираю ${baseName(m.name)}…`);
+        const data = await this._parseFromVfs(vfs, m, manager, onProgress);
+        this.textureStats = { mapped, misses };
+        this._install(data);
+        this.info.source = `${baseName(m.name)}${data.textureNote || ''}`;
+        this.info.vfsTextures = this.textureStats;
+        // старый архив освобождаем только после успешной установки новой модели
+        this.vfs = vfs;
+        if (prevVfs && prevVfs !== vfs) prevVfs.dispose?.();
+        onProgress(1, 'Готово');
+        return this.info;
+      } catch (e) {
+        console.warn('[dog] не удалось разобрать', m.name, e);
+        errs.push(`${baseName(m.name)}: ${e && e.message ? e.message : e}`);
+      }
+    }
+    throw new Error('Не удалось загрузить модель из архива: ' + errs.join('; '));
+  }
+
+  async _parseFromVfs(vfs, m, manager, onProgress = () => {}) {
+    const bytes = vfs.readSync(m.name);
+    if (!bytes) throw new Error(`файл ${m.name} не читается`);
+    const mb = (bytes.byteLength / 1048576).toFixed(1);
+    onProgress(0.35, `Прочитано ${mb} МБ, разбираю ${baseName(m.name)}…`);
+
+    if (m.type === 'glb' || m.type === 'gltf') {
+      const loader = new GLTFLoader(manager);
+      loader.setMeshoptDecoder(MeshoptDecoder);
+      loader.register(specGlossPlugin);
+      // у .gltf картинки и .bin лежат рядом: path='' + URLModifier по имени файла из ресурса
+      const draco = await this._draco();
+      if (draco) loader.setDRACOLoader(draco);
+      // .ktx2 (Basis) текстуры — если архив собран через KTX2/BasisU
+      const useKtx2 = this._needsKtx2(m.type, bytes);
+      if (useKtx2) {
+        const ktx2 = await this._ktx2();
+        if (ktx2) loader.setKTX2Loader(ktx2);
+      }
+      // буфер целиком (без лишней копии), если Uint8Array занимает его полностью
+      const ab = bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
+        ? bytes.buffer
+        : bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+      const gltf = await new Promise((resolve, reject) => loader.parse(ab, '', resolve, reject));
+      return { root: gltf.scene, animations: gltf.animations || [], source: baseName(m.name), textureNote: '' };
+    }
+
+    if (m.type === 'fbx') {
+      const ab = bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
+        ? bytes.buffer
+        : bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+      const loader = new FBXLoader(manager);
+      const obj = loader.parse(ab, '');
+      // FBXLoader кладёт текстуры как Phong: убираем лишний блеск, чтобы шерсть не «пластикала»
+      const routes = classifyTextures(vfs);
+      const fixTex = (name, srgb) => {
+        const u = name ? vfs.urlSync(name) : null;
+        if (!u) return null;
+        const t = new THREE.TextureLoader(manager).load(u);
+        if (srgb) t.colorSpace = THREE.SRGBColorSpace;
+        return t;
+      };
+      obj.traverse((o) => {
+        if (o.isMesh) {
+          const mats = Array.isArray(o.material) ? o.material : [o.material];
+          for (const mat of mats) {
+            if (!mat) continue;
+            if (mat.isMeshPhongMaterial) {
+              mat.shininess = Math.min(mat.shininess ?? 12, 16);
+              if (mat.specular) mat.specular.multiplyScalar(0.3);
+            }
+            // если FBX не сослался на текстуру (или имя не совпало) — берём по классификации архива
+            if (!mat.map && !mat.emissiveMap && routes.baseColor) {
+              const base = fixTex(routes.baseColor, true);
+              if (base) {
+                mat.map = base;
+                mat.color?.setHex?.(0xffffff);
+                const nm = fixTex(routes.normal, false);
+                if (nm) mat.normalMap = nm;
+                mat.needsUpdate = true;
+              }
+            }
+          }
+        }
+      });
+      return { root: obj, animations: obj.animations || [], source: baseName(m.name), textureNote: '' };
+    }
+
+    if (m.type === 'dae') {
+      const loader = new ColladaLoader(manager);
+      const text = new TextDecoder().decode(bytes);
+      const res = loader.parse(text, dirName(m.name));
+      const root = res.scene;
+      const anims = (root && root.animations && root.animations.length ? root.animations : res.animations) || [];
+      return { root, animations: anims, source: baseName(m.name), textureNote: '' };
+    }
+
+    if (m.type === 'obj') {
+      const dir = dirName(m.name);
+      const loader = new OBJLoader(manager);
+      const text = new TextDecoder().decode(bytes);
+      // если рядом есть .mtl — используем его
+      const mtlName = vfs.names.find((n) => dirName(n) === dir && /\.mtl$/i.test(n));
+      if (mtlName) {
+        try {
+          const mtlLoader = new MTLLoader(manager);
+          mtlLoader.setPath(dir);
+          const mtlRes = mtlLoader.parse(new TextDecoder().decode(vfs.readSync(mtlName)), dir);
+          mtlRes.preload();
+          loader.setMaterials(mtlRes);
+        } catch (e) {
+          console.warn('[dog] MTLLoader:', e);
+        }
+      }
+      const obj = loader.parse(text);
+      // материалы без карт — из классифицированных текстур архива
+      const routes = classifyTextures(vfs);
+      const texCache = new Map();
+      const getTex = (name, srgb) => {
+        if (!name) return null;
+        const k = name + (srgb ? 's' : 'l');
+        if (texCache.has(k)) return texCache.get(k);
+        const url = vfs.urlSync(name);
+        if (!url) return null;
+        const t = srgb ? new THREE.TextureLoader(manager).load(url) : new THREE.TextureLoader(manager).load(url);
+        if (srgb) t.colorSpace = THREE.SRGBColorSpace;
+        texCache.set(k, t);
+        return t;
+      };
+      obj.traverse((o) => {
+        if (o.isMesh) {
+          const old = o.material;
+          const hasMap = old && old.map;
+          const mat = new THREE.MeshStandardMaterial({
+            color: hasMap ? 0xffffff : old?.color?.clone?.() || 0xb9b1a8,
+            map: hasMap || getTex(routes.baseColor, true),
+            normalMap: getTex(routes.normal, false),
+            roughnessMap: getTex(routes.roughness, false),
+            metalnessMap: getTex(routes.metallic, false),
+            aoMap: getTex(routes.ao, false),
+            roughness: 0.85,
+            metalness: 0.02,
+            alphaTest: routes.alpha ? 0.35 : 0,
+          });
+          if (routes.alpha) mat.alphaMap = getTex(routes.alpha, false);
+          o.material = mat;
+        }
+      });
+      return { root: obj, animations: [], source: baseName(m.name), textureNote: '' };
+    }
+    throw new Error('Неизвестный тип модели: ' + m.type);
+  }
+
+  /** Есть ли в glTF/GLB ссылки на .ktx2 (Basis). */
+  _needsKtx2(type, bytes) {
+    try {
+      let jsonText = '';
+      if (type === 'gltf') {
+        jsonText = new TextDecoder().decode(bytes.subarray(0, Math.min(bytes.byteLength, 200000)));
+      } else {
+        // GLB: заголовок 12 байт, затем чанк JSON
+        if (bytes.byteLength > 20) {
+          const dv = new DataView(bytes.buffer, bytes.byteOffset, 20);
+          const jsonLen = dv.getUint32(12, true);
+          jsonText = new TextDecoder().decode(bytes.subarray(20, 20 + Math.min(jsonLen, 200000)));
+        }
+      }
+      return /KHR_texture_basisu|\.ktx2/i.test(jsonText);
+    } catch {
+      return false;
+    }
+  }
+
+  /** KTX2Loader (Basis) с локальным транскодером (public/libs/basis) — нужен renderer. */
+  async _ktx2() {
+    if (this._ktx2Loader) return this._ktx2Loader;
+    if (!this.renderer) return null;
+    try {
+      const { KTX2Loader } = await import('three/examples/jsm/loaders/KTX2Loader.js');
+      const k = new KTX2Loader();
+      k.setTranscoderPath('./libs/basis/');
+      k.detectSupport(this.renderer);
+      this._ktx2Loader = k;
+      return k;
+    } catch (e) {
+      console.warn('[dog] KTX2Loader:', e);
+      return null;
+    }
+  }
+
+  /** DRACOLoader с локальным декодером (public/libs/draco) — для сжатых glTF. */
+  async _draco() {
+    if (this._dracoLoader) return this._dracoLoader;
+    try {
+      const { DRACOLoader } = await import('three/examples/jsm/loaders/DRACOLoader.js');
+      const d = new DRACOLoader();
+      d.setDecoderPath('./libs/draco/');
+      this._dracoLoader = d;
+      return d;
+    } catch (e) {
+      return null;
+    }
+  }
+
   _disposeInner() {
     while (this.inner.children.length) {
       const ch = this.inner.children.pop();
@@ -378,7 +664,7 @@ export class DogModel {
           const mats = Array.isArray(o.material) ? o.material : [o.material];
           for (const m of mats) {
             if (!m) continue;
-            for (const key of ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'aoMap', 'emissiveMap']) {
+            for (const key of ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'aoMap', 'emissiveMap', 'alphaMap', 'bumpMap', 'specularMap', 'lightMap', 'displacementMap']) {
               m[key]?.dispose?.();
             }
             m.dispose?.();
@@ -391,10 +677,15 @@ export class DogModel {
   /** Устанавливает загруженную модель: нормализует размеры, собирает анимации. */
   _install(data) {
     this._disposeInner();
+    this.proc = null;
     const root = data.root;
     root.updateMatrixWorld(true);
 
-    // --- материалы: чиним типичные проблемы FBX/GLB ---
+    // --- материалы: чиним типичные проблемы FBX/GLB (шерсть-карточки, альфа, PBR) ---
+    const matSeen = new Set();
+    let matTotal = 0;
+    let matTextured = 0;
+    const texSeen = new Set();
     root.traverse((o) => {
       if (o.isMesh || o.isSkinnedMesh) {
         o.castShadow = true;
@@ -403,13 +694,42 @@ export class DogModel {
         const mats = Array.isArray(o.material) ? o.material : [o.material];
         for (const m of mats) {
           if (!m) continue;
-          m.side = THREE.FrontSide;
+          if (!matSeen.has(m)) {
+            matSeen.add(m);
+            matTotal++;
+            const hasTex =
+              m.map || m.normalMap || m.roughnessMap || m.metalnessMap || m.aoMap || m.emissiveMap || m.alphaMap || m.specularMap || m.bumpMap;
+            if (hasTex) matTextured++;
+            for (const k of ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'aoMap', 'emissiveMap', 'alphaMap', 'specularMap', 'bumpMap']) {
+              if (m[k]) texSeen.add(m[k]);
+            }
+          }
+          const nm = String(m.name || '').toLowerCase();
+          const isEye = /eye|cornea|glas/.test(nm);
+          // шерсть сделана alpha-карточками: нужен alphaTest + DoubleSide, иначе «лысые» пятна/чёрные квадраты
+          const isHair =
+            !isEye &&
+            (/fur|hair|wool|card|haircard|mane/.test(nm) ||
+              (m.alphaTest || 0) > 0 ||
+              !!m.alphaMap ||
+              (m.transparent && !!m.map));
+          const wasDouble = m.side === THREE.DoubleSide;
           if (m.map) {
             m.map.colorSpace = THREE.SRGBColorSpace;
-            m.map.anisotropy = 4;
+            m.map.anisotropy = 8;
           }
-          if ('metalness' in m) m.metalness = Math.min(m.metalness ?? 0, 0.1);
-          if ('roughness' in m) m.roughness = Math.max(m.roughness ?? 1, 0.6);
+          if (m.emissiveMap) m.emissiveMap.colorSpace = THREE.SRGBColorSpace;
+          if (isHair) {
+            m.side = THREE.DoubleSide;
+            m.transparent = false;
+            m.alphaTest = Math.max(m.alphaTest || 0, 0.35);
+            m.depthWrite = true;
+            m.shadowSide = THREE.DoubleSide;
+          } else {
+            m.side = wasDouble ? THREE.DoubleSide : THREE.FrontSide;
+          }
+          if ('metalness' in m) m.metalness = isEye ? 0.05 : Math.min(m.metalness ?? 0, 0.08);
+          if ('roughness' in m) m.roughness = isEye ? 0.18 : Math.max(m.roughness ?? 1, 0.62);
           m.skinning = true;
           m.needsUpdate = true;
         }
@@ -471,13 +791,19 @@ export class DogModel {
         }
       }
     }
-    // убираем мусорные дубли с одинаковым именем
-    this.procedural = this.clips.length === 0;
+    // если в модели нет анимаций — включаем процедурную собаку (только когда есть что показать:
+    // модель без мешей или сбой загрузки). Модель с мешами, но без клипов, показываем как есть.
+    const hasMeshes = matTotal > 0;
+    this.procedural = this.clips.length === 0 && !hasMeshes;
     this.info = {
       source: data.source,
       animCount: this.clips.length,
       length: this._dims.L,
       height: this._dims.H,
+      materials: matTotal,
+      textured: matTextured,
+      textures: texSeen.size,
+      vfsTextures: this.textureStats || null,
     };
     this.used.clear();
     this.current = null;
@@ -493,7 +819,7 @@ export class DogModel {
       this.inner.add(holder);
       this.proc = { ...pd.bones, root: pd.root, template: pd.template, holder, phase: 0, blink: 0 };
       this.info = { source: 'процедурная собака (модель не загружена)', animCount: 0, length: 2.2, height: 1.5 };
-    } else {
+    } else if (this.clips.length) {
       // стартуем idle
       this.playRole('idle') || this.play(this.clips[0].name);
     }

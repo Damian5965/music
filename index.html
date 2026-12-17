@@ -80,6 +80,25 @@
         <button id="btn-play" class="btn primary" disabled>ИГРАТЬ</button>
         <div class="model-info" id="model-info">Модель: —</div>
         <div class="best-line" id="best-line"></div>
+
+        <!-- ======== Свой архив с моделью (волк + все текстуры) ======== -->
+        <div class="drop-zone" id="model-drop">
+          <div class="drop-title">🐺 Свой волк с текстурами</div>
+          <div class="drop-text" id="drop-text">
+            Перетащите сюда <b>Gray_Wolf_…_textures.zip</b> (или папку с FBX/GLB и текстурами) — модель
+            распакуется прямо в браузере и заменит тестовую собаку. Файлы никуда не отправляются.
+          </div>
+          <div class="drop-actions">
+            <button class="btn small" id="btn-pick-zip" type="button">📦 Выбрать ZIP</button>
+            <button class="btn small" id="btn-pick-files" type="button">📁 Файлы модели</button>
+            <button class="btn small" id="btn-pick-dir" type="button">🗂 Папку</button>
+            <button class="btn small" id="btn-forget-raw" type="button" hidden>✖ Забыть архив</button>
+          </div>
+          <input type="file" id="file-zip" accept=".zip,application/zip" hidden />
+          <input type="file" id="file-model" accept=".glb,.gltf,.fbx,.dae,.obj,.bin,.mtl,.png,.jpg,.jpeg,.webp,.tga,.bmp" multiple hidden />
+          <input type="file" id="file-dir" webkitdirectory multiple hidden />
+          <div class="drop-status" id="drop-status"></div>
+        </div>
         <p class="hint">
           За 2 минуты укуси как можно больше горожан за жопу. Комбо растёт, если кусать без пауз.
           Следи за здоровьем: крепкие ребята и полиция могут дать сдачи! В сквере есть фонтан — можно
@@ -113,6 +132,7 @@
               <li><b>C</b> — лечь спать / встать</li>
               <li><b>V</b> — чесаться</li>
               <li><b>R</b> — застрял? вернуться на дорогу</li>
+              <li>🐺 <b>Перетащите zip с волком</b> в окно — модель и текстуры заменятся на лету</li>
             </ul>
             <button id="btn-resume" class="btn primary">ПРОДОЛЖИТЬ</button>
             <button id="btn-restart" class="btn">ЗАНОВО</button>

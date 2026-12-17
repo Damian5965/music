@@ -866,8 +866,10 @@ Player.prototype._startLay = function () {
     let nm = null;
     if (lays.length > 1) {
       const norm = (x) => String(x).toLowerCase().replace(/[^a-z0-9]/g, '');
-      // обычно сначала «lay» (короткий), потом «idlelay» (лежит) — чередуем по кругу
-      const ordered = lays.slice().sort((a, b) => norm(a).length - norm(b).length);
+      // обычно сначала «lay»/«lie» (лечь), потом «idlelay»/«sit» — чередуем по кругу;
+      // «sit» считаем хуже «lie» для роли «лечь»
+      const rank = (n) => (/sit/.test(norm(n)) ? 1 : 0) * 100 + norm(n).length;
+      const ordered = lays.slice().sort((a, b) => rank(a) - rank(b));
       this.layIdx = ((this.layIdx || 0) + 1) % ordered.length;
       // первый раз берём «чистый» lay, если он есть
       nm = ordered[(this.layIdx - 1 + ordered.length) % ordered.length];
@@ -968,9 +970,15 @@ Player.prototype._startWake = function () {
   this.mode = 'getup';
   this.wakeStage = 0;
   if (!this.dog.isProcedural) {
-    const nm = this._playRole(['sleeptoidle', 'getup', 'lay', 'idle'], { loop: false, clampEnd: true, fade: 0.15 });
-    const d1 = nm ? clamp(this.dog.actions.get(nm).getClip().duration, 0.25, 2.0) : 0.4;
-    this.wakeDur = d1 + (this.dog.can('getup') && nm && !/getup/i.test(nm) ? 0.7 : 0.25);
+    // у настоящего волка нет отдельных клипов «проснуться»: тогда просто встаём в idle
+    const hasWake = this.dog.can('sleeptoidle') || this.dog.can('getup');
+    const nm = this._playRole(hasWake ? ['sleeptoidle', 'getup', 'idle'] : ['idle'], { loop: false, clampEnd: true, fade: 0.15 });
+    const d1 = nm && hasWake ? clamp(this.dog.actions.get(nm).getClip().duration, 0.25, 2.0) : 0.25;
+    this.wakeDur = d1 + 0.2;
+    if (!hasWake) {
+      // нечего доигрывать — просыпаемся почти сразу, следующий кадр вернёт локомоцию
+      this.dog.current && (this.dog.current.time = Math.max(0, this.dog.current.getClip().duration - 0.05));
+    }
   } else {
     this.wakeDur = 0.7;
   }
@@ -1007,6 +1015,8 @@ Player.prototype.takeHit = function (dmg, fromX, fromZ, ctx) {
       name = this._playRole(['hurtfront'], opts) || this._playRole(['hurt'], opts);
     }
     if (!name) name = this._playRole(['hurtfront', 'hurtleft', 'hurtright', 'hurt'], opts);
+    // у моделей без клипов урона (например, у волка) реакция — рычание/укус, в крайнем случае бег
+    if (!name) name = this._playRole(['growl', 'attack'], { loop: false, clampEnd: true, fade: 0.06 });
     if (!name) name = this._playRole(['run', 'trot', 'walk'], { loop: true, restart: false });
   }
   const dur = name ? clamp(this.dog.actions.get(name).getClip().duration * 0.85, 0.3, 0.75) : 0.4;
@@ -1047,7 +1057,13 @@ Player.prototype._die = function (rel, ctx) {
       const plain = dlist.find((n) => norm(n) === 'death') || dlist.find((n) => !/(left|right)/.test(norm(n))) || dlist[0];
       if (this._play(plain, { loop: false, clampEnd: true, fade: 0.1 })) name = plain;
     }
-    if (!name) name = this._playRole(['lay', 'sleep', 'hurtfront', 'idle'], opts);
+    if (!name) {
+      // нет смерти — ложимся/засыпаем (у волка это Lie), но не «сидим»: для смерти Sit не подходит
+      const layList = [...this.dog.namesByRole('lay'), ...this.dog.namesByRole('sleep')];
+      const notSit = layList.find((n) => /lie|lay|sleep|down/i.test(n) && !/sit/i.test(n));
+      if (notSit && this._play(notSit, { loop: false, clampEnd: true, fade: 0.12 })) name = notSit;
+      else name = this._playRole(['sleep', 'lay', 'hurtfront', 'idle'], opts);
+    }
   }
   this.sfx.whine();
   ctx?.onDogDown?.();

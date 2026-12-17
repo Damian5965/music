@@ -652,3 +652,88 @@ body {
     grid-template-columns: repeat(2, 1fr);
   }
 }
+
+/* ======== зона загрузки своей модели (волк с текстурами) ======== */
+.drop-zone {
+  margin: 14px auto 4px;
+  max-width: 560px;
+  padding: 12px 16px 12px;
+  border: 3px dashed rgba(23, 18, 31, 0.35);
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.4);
+  transition: border-color 0.15s, background 0.15s, transform 0.15s;
+}
+.drop-zone.drag {
+  border-color: var(--hot, #e8452c);
+  background: rgba(255, 220, 120, 0.55);
+  transform: scale(1.02);
+}
+.drop-zone.busy {
+  opacity: 0.85;
+  pointer-events: none;
+}
+.drop-zone.ok {
+  border-style: solid;
+  border-color: #1f8a3b;
+  background: rgba(180, 240, 190, 0.4);
+}
+.drop-zone.err {
+  border-color: #b00020;
+  background: rgba(255, 200, 200, 0.45);
+}
+.drop-title {
+  font-size: 15px;
+  font-weight: 900;
+  letter-spacing: 0.03em;
+}
+.drop-text {
+  margin-top: 4px;
+  font-size: 12.5px;
+  line-height: 1.4;
+  opacity: 0.8;
+  font-weight: 600;
+}
+.drop-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: center;
+  margin-top: 10px;
+}
+.btn.small {
+  font-size: 13px;
+  padding: 7px 14px;
+  border-radius: 12px;
+  border-width: 2px;
+  box-shadow: 0 3px 0 var(--ink);
+}
+.btn.small:active:not(:disabled) {
+  box-shadow: 0 1px 0 var(--ink);
+}
+.drop-status {
+  margin-top: 8px;
+  font-size: 12.5px;
+  font-weight: 800;
+  min-height: 1em;
+  opacity: 0.85;
+  white-space: pre-wrap;
+}
+
+/* оверлей при перетаскивании файла в окно */
+body.file-drag::after {
+  content: '🐺 Отпустите файл — распакую модель с текстурами';
+  position: fixed;
+  inset: 0;
+  z-index: 999;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 26px;
+  font-weight: 900;
+  color: var(--ink);
+  background: rgba(255, 225, 120, 0.86);
+  border: 8px dashed var(--hot, #e8452c);
+  pointer-events: none;
+  text-align: center;
+  padding: 24px;
+}

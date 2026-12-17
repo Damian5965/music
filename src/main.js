@@ -8,6 +8,7 @@ import { HumanManager, ARCHETYPES } from './humans.js';
 import { Effects } from './effects.js';
 import { Sfx } from './audio.js';
 import { Input } from './input.js';
+import { vfsFromFiles, vfsFromRaw, idbLoadArchive, idbSaveArchive, idbHasArchive, idbClearArchive, baseName } from './archive.js';
 import { clamp, damp, dampAngle, angleDelta, rand, choice, TAU, plural, esc } from './utils.js';
 
 // ---------------------------------------------------------------- ошибки
@@ -54,6 +55,16 @@ const els = {
   overBest: $('over-best'),
   btnAgain: $('btn-again'),
   fatal: $('fatal'),
+  drop: $('model-drop'),
+  dropText: $('drop-text'),
+  dropStatus: $('drop-status'),
+  btnPickZip: $('btn-pick-zip'),
+  btnPickFiles: $('btn-pick-files'),
+  btnPickDir: $('btn-pick-dir'),
+  btnForget: $('btn-forget-raw'),
+  fileZip: $('file-zip'),
+  fileModel: $('file-model'),
+  fileDir: $('file-dir'),
 };
 
 // ---------------------------------------------------------------- рендерер и сцена
@@ -210,6 +221,7 @@ let clockTime = 0;
 
 // ---------------------------------------------------------------- загрузка модели
 const dog = new DogModel();
+dog.renderer = renderer; // нужен KTX2Loader (Basis) для .ktx2-текстур в архивах
 const fp = { x: G.spawnPoint.x, z: G.spawnPoint.z };
 scene.add(dog.root);
 dog.root.position.set(fp.x, 0.05, fp.z);
@@ -219,10 +231,38 @@ function setLoader(p, text) {
   if (text && els.loaderText) els.loaderText.textContent = text;
 }
 
+bindModelDropUI();
+
 async function init() {
   setLoader(0.05, 'Загружаю собаку…');
   try {
-    await dog.load((p, txt) => setLoader(0.05 + p * 0.85, txt));
+    // 1) архив/папка, положенные в public/assets/raw/ (или собранные заранее)
+    let vfs = null;
+    let label = '';
+    try {
+      vfs = await vfsFromRaw(CONFIG.RAW_INDEX_URLS, (p, txt) => setLoader(0.05 + p * 0.3, txt));
+      if (vfs) label = vfs.label || 'assets/raw';
+    } catch (e) {
+      console.warn('[raw]', e);
+    }
+    // 2) архив, сохранённый в браузере (пользователь уже перетаскивал zip)
+    if (!vfs) {
+      try {
+        const saved = await idbLoadArchive();
+        if (saved) {
+          vfs = saved.vfs;
+          label = saved.label;
+          setLoader(0.35, `Найден сохранённый архив: ${label}`);
+        }
+      } catch (e) {
+        console.warn('[idb]', e);
+      }
+    }
+    if (vfs) {
+      await applyVfs(vfs, label, (p, txt) => setLoader(0.35 + p * 0.55, txt));
+    } else {
+      await dog.load((p, txt) => setLoader(0.05 + p * 0.85, txt));
+    }
   } catch (e) {
     // модель не загрузилась — включаем процедурную собаку, чтобы игра всё равно работала
     console.warn('Модель не загружена, использую процедурную собаку:', e);
@@ -231,6 +271,174 @@ async function init() {
   }
   setLoader(1, dog.isProcedural ? 'Модель не найдена — играю с процедурной собакой' : 'Собака готова!');
   finishLoading();
+}
+
+// ---------------------------------------------------------------- своя модель (zip с волком)
+/**
+ * Применяет VFS (архив/папку) как модель собаки. Работает и до старта игры, и на лету:
+ * пересобирает плеер, галерею и HUD, сохраняя позицию и состояние.
+ */
+async function applyVfs(vfs, label, onProgress = (p, txt) => setLoader(p, txt)) {
+  await dog.loadFromVfs(vfs, onProgress);
+  rebuildAfterModelChange();
+  setDropStatus(`✅ Загружено: ${label} • анимаций: ${dog.clips.length} • текстур: ${dog.info.textures ?? 0} • материалов с текстурами: ${dog.info.textured ?? 0}/${dog.info.materials ?? 0}`, 'ok');
+}
+
+/** Пересобирает всё, что зависит от модели: плеер, галерею, HUD, инфо-строку. */
+function rebuildAfterModelChange() {
+  const info = dog.info;
+  const parts = [`Модель: ${info.source}`, `анимаций: ${info.animCount}`];
+  if (info.materials) parts.push(`текстур: ${info.textures ?? 0} (${info.textured ?? 0}/${info.materials} мат.)`);
+  if (dog.isProcedural) parts.push('процедурная собака');
+  els.modelInfo.textContent = parts.join(' • ');
+  buildGallery();
+  G.animsUsed.clear();
+  if (!player) return; // ещё не было finishLoading — player создастся там
+  // сохраняем состояние собаки
+  const px = player.x, pz = player.z, py = player.y, pyaw = player.yaw;
+  const hp = player.hp, alive = player.alive;
+  const wasPlaying = G.state === 'playing';
+  player = new Player(dog, city, sfx, fx);
+  player.reset(px, pz, pyaw);
+  player.y = py;
+  player.hp = hp;
+  player.alive = alive;
+  player._onUsed = null;
+  dog.root.position.set(px, py, pz);
+  // подходящая поза: в игре — idle игрока (дальше маршрутизация сама подхватит), в меню/паузе — idle модели
+  if (wasPlaying) {
+    player.mode = 'idle';
+    player.playIdle();
+  } else if (dog.clips.length) {
+    dog.playFirstRole(['idle', 'walk', 'other'], { loop: true, fade: 0.2 });
+  }
+  updateAnimUsageHud();
+  refreshGalleryState();
+}
+
+function setDropStatus(text, cls = '') {
+  if (!els.dropStatus) return;
+  els.dropStatus.textContent = text;
+  if (els.drop) {
+    els.drop.classList.toggle('ok', cls === 'ok');
+    els.drop.classList.toggle('err', cls === 'err');
+    els.drop.classList.toggle('busy', cls === 'busy');
+  }
+}
+
+let busyLoadingModel = false;
+/** Обрабатывает выбранные/перетащенные файлы: делает VFS, применяет модель, сохраняет в браузере. */
+async function handleModelFiles(fileList, { save = true, label = '' } = {}) {
+  const files = [...(fileList || [])].filter(Boolean);
+  if (!files.length || busyLoadingModel) return;
+  if (G.state === 'loading') {
+    setDropStatus('⏳ Подождите секунду — идёт первичная загрузка, потом бросьте файл ещё раз.');
+    return;
+  }
+  busyLoadingModel = true;
+  try {
+    setDropStatus('⏳ Читаю файлы…', 'busy');
+    els.loader?.classList.remove('error');
+    const vfs = await vfsFromFiles(files, (p, txt) => setDropStatus(`⏳ ${txt}`, 'busy'));
+    if (!vfs) {
+      setDropStatus('❌ Не нашёл zip или файлы модели', 'err');
+      return;
+    }
+    const lbl = label || vfs.label || (files.length === 1 ? files[0].name : `файлов: ${files.length}`);
+    setDropStatus(`⏳ Распаковываю и подключаю текстуры (${vfs.names.length} файлов)…`, 'busy');
+    await applyVfs(vfs, lbl, (p, txt) => {
+      setDropStatus(`⏳ ${txt}`, 'busy');
+      if (G.state === 'loading') setLoader(0.5 + p * 0.4, txt);
+    });
+    if (els.btnForget) els.btnForget.hidden = false;
+    if (save) {
+      try {
+        await idbSaveArchive(files);
+      } catch (e) {
+        console.warn('[idb] не сохранилось (не страшно):', e);
+      }
+    }
+  } catch (e) {
+    console.error('[model]', e);
+    setDropStatus(`❌ ${e && e.message ? e.message : e}`, 'err');
+  } finally {
+    busyLoadingModel = false;
+    setLoader(1, 'Собака готова!');
+  }
+}
+
+function bindModelDropUI() {
+  const dz = els.drop;
+  if (!dz) return;
+  // кнопки-пикеры
+  els.btnPickZip?.addEventListener('click', () => els.fileZip?.click());
+  els.btnPickFiles?.addEventListener('click', () => els.fileModel?.click());
+  els.btnPickDir?.addEventListener('click', () => els.fileDir?.click());
+  els.fileZip?.addEventListener('change', (e) => {
+    const fl = e.target.files;
+    handleModelFiles(fl, { label: fl && fl[0] ? fl[0].name : '' });
+    e.target.value = '';
+  });
+  els.fileModel?.addEventListener('change', (e) => {
+    const fl = e.target.files;
+    handleModelFiles(fl, { label: fl && fl.length === 1 ? fl[0].name : `файлов: ${fl ? fl.length : 0}` });
+    e.target.value = '';
+  });
+  els.fileDir?.addEventListener('change', (e) => {
+    const fl = e.target.files;
+    const first = fl && fl[0] ? fl[0].webkitRelativePath || fl[0].name : '';
+    handleModelFiles(fl, { label: first ? `папка ${first.split('/')[0]}` : '' });
+    e.target.value = '';
+  });
+  els.btnForget?.addEventListener('click', async () => {
+    await idbClearArchive();
+    els.btnForget.hidden = true;
+    setDropStatus('Архив забыт. Обновите страницу, чтобы вернуться к тестовой модели.');
+  });
+
+  // drag & drop на всю страницу
+  let dragDepth = 0;
+  const isFileDrag = (e) => {
+    const dt = e.dataTransfer;
+    if (!dt) return false;
+    const types = dt.types ? [...dt.types] : [];
+    return types.includes('Files');
+  };
+  window.addEventListener('dragenter', (e) => {
+    if (!isFileDrag(e)) return;
+    e.preventDefault();
+    dragDepth++;
+    document.body.classList.add('file-drag');
+  });
+  window.addEventListener('dragover', (e) => {
+    if (!isFileDrag(e)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'copy';
+  });
+  window.addEventListener('dragleave', (e) => {
+    if (!isFileDrag(e)) return;
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (dragDepth === 0) document.body.classList.remove('file-drag');
+  });
+  window.addEventListener('drop', (e) => {
+    if (!isFileDrag(e)) return;
+    e.preventDefault();
+    dragDepth = 0;
+    document.body.classList.remove('file-drag');
+    const items = e.dataTransfer.files ? [...e.dataTransfer.files] : [];
+    if (items.length) {
+      // если игра идёт — ставим на паузу, чтобы не получить по жопе во время загрузки
+      if (G.state === 'playing') pauseGame();
+      handleModelFiles(items, { label: items.length === 1 ? items[0].name : `файлов: ${items.length}` });
+    }
+  });
+  // если в браузере уже сохранён архив — показываем кнопку «забыть»
+  idbHasArchive().then((has) => {
+    if (has && els.btnForget) {
+      els.btnForget.hidden = false;
+      if (els.dropStatus && !els.dropStatus.textContent) els.dropStatus.textContent = 'Архив сохранён в браузере — загрузится автоматически.';
+    }
+  });
 }
 
 function finishLoading() {
@@ -247,11 +455,21 @@ function finishLoading() {
 
   // HUD-инфо
   const info = dog.info;
-  els.modelInfo.textContent = `Модель: ${info.source} • анимаций: ${info.animCount}${dog.isProcedural ? ' • процедурная собака' : ''}`;
+  {
+    const parts = [`Модель: ${info.source}`, `анимаций: ${info.animCount}`];
+    if (info.materials) parts.push(`текстур: ${info.textures ?? 0} (${info.textured ?? 0}/${info.materials} мат.)`);
+    if (dog.isProcedural) parts.push('процедурная собака');
+    els.modelInfo.textContent = parts.join(' • ');
+  }
   els.btnPlay.disabled = false;
   buildGallery();
   updateBestLine();
   updateAnimUsageHud();
+  // если модель взята из архива/папки — показываем это в блоке загрузки
+  if (dog.vfs && !els.dropStatus?.textContent) {
+    setDropStatus(`✅ Модель взята из архива: ${dog.info.source} • анимаций: ${dog.clips.length} • текстур: ${dog.info.textures ?? 0}`, 'ok');
+    if (els.btnForget) els.btnForget.hidden = false;
+  }
 
   G.state = 'menu';
   lastTime = performance.now();
@@ -314,8 +532,11 @@ function updateAnimUsageHud() {
   if (total > 0) {
     els.animsUsed.textContent = `Анимации: ${used} / ${total}`;
     els.galleryCount.textContent = `${used}/${total}`;
-  } else {
+  } else if (dog.isProcedural) {
     els.animsUsed.textContent = 'Анимации: процедурные';
+    els.galleryCount.textContent = '0/0';
+  } else {
+    els.animsUsed.textContent = 'Анимации: 0 (в модели нет клипов)';
     els.galleryCount.textContent = '0/0';
   }
 }
@@ -1052,6 +1273,21 @@ window.__game = {
   mouse(dx, dy) {
     input.mouseDX += dx;
     input.mouseDY += dy;
+  },
+  // отладка/тесты: загрузить модель из массива File (как после drag&drop)
+  async loadFiles(files, opts) {
+    await handleModelFiles(files, opts || { save: false });
+    return dog.info;
+  },
+  async loadVfs(vfs, label) {
+    await applyVfs(vfs, label || vfs.label || 'vfs');
+    return dog.info;
+  },
+  get vfs() {
+    return dog.vfs;
+  },
+  get dropStatus() {
+    return els.dropStatus ? els.dropStatus.textContent : '';
   },
 };
 
